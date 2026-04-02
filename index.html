@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>quant-self</title>
+  <link rel="stylesheet" href="css/main.css">
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <h1>quant-self</h1>
+      <p class="subtitle">Personal activity log &mdash; past 12 months</p>
+    </div>
+    <div id="auth-ui">
+      <div id="signin-btn" hidden></div>
+      <span id="user-info" hidden>
+        <span id="user-email"></span>
+        <button id="fitbit-connect-btn" class="btn btn--ghost" hidden>Connect Fitbit</button>
+        <button id="fitbit-sync-btn" class="btn btn--ghost" hidden>Sync Fitbit</button>
+        <button id="signout-btn" class="btn btn--ghost">Sign out</button>
+      </span>
+    </div>
+  </div>
+
+  <div id="stats-bar" hidden>
+    <div class="stat-card" id="stat-steps">
+      <div class="stat-label">Steps</div>
+      <div class="stat-value" id="val-steps">—</div>
+    </div>
+    <div class="stat-card" id="stat-sleep">
+      <div class="stat-label">Sleep</div>
+      <div class="stat-value" id="val-sleep">—</div>
+    </div>
+    <div class="stat-card" id="stat-hr">
+      <div class="stat-label">Resting HR</div>
+      <div class="stat-value" id="val-hr">—</div>
+    </div>
+    <div class="stat-card" id="stat-hrv">
+      <div class="stat-label">HRV</div>
+      <div class="stat-value" id="val-hrv">—</div>
+    </div>
+  </div>
+
+  <div id="day-detail" hidden>
+    <div id="day-detail-date"></div>
+    <div id="day-detail-stats"></div>
+  </div>
+
+  <div class="heatmap-wrapper">
+    <div id="heatmap">Loading&hellip;</div>
+    <div class="heatmap-legend">
+      <span>Less</span>
+      <div class="heatmap-cell" data-level="0"></div>
+      <div class="heatmap-cell" data-level="1"></div>
+      <div class="heatmap-cell" data-level="2"></div>
+      <div class="heatmap-cell" data-level="3"></div>
+      <div class="heatmap-cell" data-level="4"></div>
+      <span>More</span>
+    </div>
+  </div>
+
+  <div id="sleep-chart-wrapper" hidden>
+    <h2 class="section-title">Sleep — last 30 days</h2>
+    <div class="chart-surface">
+      <canvas id="sleep-chart"></canvas>
+    </div>
+  </div>
+
+  <script type="module">
+    import { fetchPublicEntriesByDay, fetchLatestFitbitStats, fetchEntriesForDay, fetchSleepHistory, supabase } from './js/db.js';
+    import { renderHeatmap } from './js/heatmap.js';
+    import { signOut, onAuthStateChange } from './js/auth.js';
+
+    const container = document.getElementById('heatmap');
+    const signinBtn = document.getElementById('signin-btn');
+    const signoutBtn = document.getElementById('signout-btn');
+    const userInfo = document.getElementById('user-info');
+    const userEmail = document.getElementById('user-email');
+    const fitbitConnectBtn = document.getElementById('fitbit-connect-btn');
+    const fitbitSyncBtn = document.getElementById('fitbit-sync-btn');
+
+    async function updateAuthUI(session) {
+      if (session) {
+        signinBtn.hidden = true;
+        userInfo.hidden = false;
+        userEmail.textContent = session.user.email;
+        try {
+          const { hasFitbitConnected } = await import('./js/fitbit.js');
+          const connected = await hasFitbitConnected(supabase);
+          fitbitConnectBtn.hidden = connected;
+          fitbitSyncBtn.hidden = !connected;
+        } catch (_) {
+          fitbitConnectBtn.hidden = false;
+          fitbitSyncBtn.hidden = true;
+        }
+      } else {
+        signinBtn.hidden = false;
+        userInfo.hidden = true;
+      }
+    }
+
+    signoutBtn.addEventListener('click', async () => {
+      google.accounts.id.disableAutoSelect();
+      await signOut();
+      updateAuthUI(null);
+    });
+
+    fitbitConnectBtn.addEventListener('click', async () => {
+      const { connectFitbit } = await import('./js/fitbit.js');
+      connectFitbit();
+    });
+
+    fitbitSyncBtn.addEventListener('click', async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return; // not signed in
+      fitbitSyncBtn.textContent = 'Syncing…';
+      fitbitSyncBtn.disabled = true;
+      try {
+        const { syncFitbit } = await import('./js/fitbit.js');
+        const result = await syncFitbit(supabase);
+        fitbitSyncBtn.textContent = `Synced ${result.synced} entries`;
+        const data = await fetchPublicEntriesByDay();
+        renderHeatmap(container, data);
+        setTimeout(() => { fitbitSyncBtn.textContent = 'Sync Fitbit'; fitbitSyncBtn.disabled = false; }, 3000);
+      } catch (err) {
+        fitbitSyncBtn.textContent = 'Sync failed';
+        fitbitSyncBtn.disabled = false;
+        console.error(err);
+      }
+    });
+
+    // Load heatmap first before any auth/fitbit queries
+    try {
+      const data = await fetchPublicEntriesByDay();
+      renderHeatmap(container, data);
+    } catch (err) {
+      container.innerHTML = `<p class="error">Could not load data: ${err.message}</p>`;
+    }
+
+    // Day detail on heatmap cell click
+    const dayDetail = document.getElementById('day-detail');
+    const dayDetailDate = document.getElementById('day-detail-date');
+    const dayDetailStats = document.getElementById('day-detail-stats');
+
+    container.addEventListener('click', async (e) => {
+      const cell = e.target.closest('.heatmap-cell[data-date]');
+      if (!cell) return;
+      const dateStr = cell.dataset.date;
+
+      dayDetailDate.textContent = new Date(dateStr + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+      dayDetailStats.textContent = 'Loading…';
+      dayDetail.hidden = false;
+
+      try {
+        const entries = await fetchEntriesForDay(dateStr);
+        if (entries.length === 0) {
+          dayDetailStats.innerHTML = '<span class="stat-empty">No data for this day.</span>';
+          return;
+        }
+        const byCategory = {};
+        for (const e of entries) byCategory[e.category] = e.value;
+
+        const parts = [];
+        if (byCategory.fitbit_steps)
+          parts.push(`<div class="day-stat"><span class="stat-label">Steps</span><span class="stat-value">${byCategory.fitbit_steps.steps.toLocaleString()}</span></div>`);
+        if (byCategory.fitbit_sleep) {
+          const h = Math.floor(byCategory.fitbit_sleep.duration_minutes / 60);
+          const m = byCategory.fitbit_sleep.duration_minutes % 60;
+          parts.push(`<div class="day-stat"><span class="stat-label">Sleep</span><span class="stat-value">${h}h ${m}m</span></div>`);
+          if (byCategory.fitbit_sleep.efficiency)
+            parts.push(`<div class="day-stat"><span class="stat-label">Efficiency</span><span class="stat-value">${byCategory.fitbit_sleep.efficiency}%</span></div>`);
+        }
+        if (byCategory.fitbit_hr)
+          parts.push(`<div class="day-stat"><span class="stat-label">Resting HR</span><span class="stat-value">${byCategory.fitbit_hr.resting_hr} bpm</span></div>`);
+        if (byCategory.fitbit_hrv)
+          parts.push(`<div class="day-stat"><span class="stat-label">HRV</span><span class="stat-value">${Math.round(byCategory.fitbit_hrv.daily_rmssd)} ms</span></div>`);
+
+        dayDetailStats.innerHTML = parts.join('') || '<span class="stat-empty">No Fitbit data for this day.</span>';
+      } catch (err) {
+        dayDetailStats.textContent = `Error: ${err.message}`;
+      }
+    });
+
+    // Load Fitbit stats
+    try {
+      const stats = await fetchLatestFitbitStats();
+      const statsBar = document.getElementById('stats-bar');
+      if (Object.keys(stats).length > 0) {
+        if (stats.fitbit_steps) {
+          document.getElementById('val-steps').textContent = stats.fitbit_steps.steps.toLocaleString();
+        }
+        if (stats.fitbit_sleep) {
+          const h = Math.floor(stats.fitbit_sleep.duration_minutes / 60);
+          const m = stats.fitbit_sleep.duration_minutes % 60;
+          document.getElementById('val-sleep').textContent = `${h}h ${m}m`;
+        }
+        if (stats.fitbit_hr) {
+          document.getElementById('val-hr').textContent = `${stats.fitbit_hr.resting_hr} bpm`;
+        }
+        if (stats.fitbit_hrv) {
+          document.getElementById('val-hrv').textContent = `${Math.round(stats.fitbit_hrv.daily_rmssd)} ms`;
+        }
+        statsBar.hidden = false;
+      }
+    } catch (_) {}
+
+    // Sleep chart
+    try {
+      const sleepData = await fetchSleepHistory(30);
+      if (sleepData.length > 0) {
+        const { Chart, registerables } = await import('https://cdn.jsdelivr.net/npm/chart.js/+esm');
+        Chart.register(...registerables);
+
+        const labels = sleepData.map(r =>
+          new Date(r.timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+        );
+        const get = (r, stage) => r.value.stages?.[stage]?.minutes ?? 0;
+
+        new Chart(document.getElementById('sleep-chart'), {
+          type: 'bar',
+          data: {
+            labels,
+            datasets: [
+              { label: 'Deep',  data: sleepData.map(r => get(r, 'deep')),  backgroundColor: '#1f6feb', stack: 'sleep' },
+              { label: 'REM',   data: sleepData.map(r => get(r, 'rem')),   backgroundColor: '#a371f7', stack: 'sleep' },
+              { label: 'Light', data: sleepData.map(r => get(r, 'light')), backgroundColor: '#238636', stack: 'sleep' },
+              { label: 'Wake',  data: sleepData.map(r => get(r, 'wake')),  backgroundColor: '#6e7681', stack: 'sleep' },
+            ],
+          },
+          options: {
+            responsive: true,
+            plugins: {
+              legend: { labels: { color: '#7d8590', boxWidth: 12 } },
+              tooltip: {
+                callbacks: {
+                  label: ctx => ` ${ctx.dataset.label}: ${ctx.parsed.y}m`,
+                },
+              },
+            },
+            scales: {
+              x: { ticks: { color: '#7d8590', maxRotation: 45 }, grid: { color: '#21262d' } },
+              y: {
+                ticks: { color: '#7d8590', callback: v => `${Math.floor(v/60)}h ${v%60}m` },
+                grid: { color: '#21262d' },
+                title: { display: true, text: 'Minutes', color: '#7d8590' },
+              },
+            },
+          },
+        });
+        document.getElementById('sleep-chart-wrapper').hidden = false;
+      }
+    } catch (_) {}
+
+    onAuthStateChange(updateAuthUI);
+
+    // Google Identity Services
+    const { SUPABASE_GOOGLE_CLIENT_ID } = await import('./js/config.js');
+    await new Promise(resolve => {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.onload = resolve;
+      document.head.appendChild(script);
+    });
+
+    google.accounts.id.initialize({
+      client_id: SUPABASE_GOOGLE_CLIENT_ID,
+      callback: async ({ credential }) => {
+        const { error } = await supabase.auth.signInWithIdToken({
+          provider: 'google',
+          token: credential,
+        });
+        if (error) console.error('signInWithIdToken error:', error);
+      },
+    });
+
+    google.accounts.id.renderButton(signinBtn, {
+      theme: 'filled_black',
+      size: 'medium',
+      text: 'signin_with',
+    });
+  </script>
+</body>
+</html>

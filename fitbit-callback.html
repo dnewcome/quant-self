@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Fitbit — quant-self</title>
+  <link rel="stylesheet" href="css/main.css">
+</head>
+<body>
+  <div style="padding: 2rem; max-width: 480px;">
+    <h1 style="margin-bottom: 1rem;">Connecting Fitbit&hellip;</h1>
+    <p id="status" style="color: var(--text-muted);">Exchanging authorization code&hellip;</p>
+  </div>
+
+  <script type="module">
+    import { supabase } from './js/db.js';
+    import { SUPABASE_URL } from './js/config.js';
+
+    const status = document.getElementById('status');
+
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code');
+    const oauthError = params.get('error');
+
+    if (oauthError) {
+      status.textContent = `Fitbit authorization denied: ${oauthError}`;
+    } else if (!code) {
+      status.textContent = 'No authorization code received. Please try again.';
+    } else {
+      const codeVerifier = sessionStorage.getItem('fitbit_code_verifier');
+      sessionStorage.removeItem('fitbit_code_verifier');
+
+      if (!codeVerifier) {
+        status.textContent = 'Session expired — code verifier missing. Please try again.';
+      } else {
+        const { data: { session } } = await supabase.auth.getSession();
+
+        if (!session) {
+          status.textContent = 'You must be signed in. Redirecting to home\u2026';
+          setTimeout(() => window.location.href = '/', 2000);
+        } else {
+          const { data: invokeData, error: invokeError } = await supabase.functions.invoke('fitbit-sync', {
+            body: {
+              action: 'exchange',
+              code,
+              code_verifier: codeVerifier,
+              redirect_uri: window.location.origin + '/fitbit-callback.html',
+            },
+          });
+
+          if (!invokeError) {
+            status.textContent = 'Fitbit connected! Redirecting\u2026';
+            setTimeout(() => window.location.href = '/', 1500);
+          } else {
+            let detail = invokeError.message;
+            try { const body = await invokeError.context.json(); detail = JSON.stringify(body); } catch (_) {}
+            status.textContent = `Connection failed: ${detail}`;
+          }
+        }
+      }
+    }
+  </script>
+</body>
+</html>
