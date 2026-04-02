@@ -1,6 +1,6 @@
 # quant-self
 
-A public accountability dashboard inspired by Tim Ferriss. Displays a GitHub-style activity heatmap, sleep stages chart, and daily stats pulled from Fitbit. Sign in with Google to connect your own Fitbit and sync data.
+A public accountability dashboard. Displays a GitHub-style activity heatmap, sleep stages chart, and daily stats pulled from Fitbit. Sign in with Google to connect your own Fitbit and sync data.
 
 **Public view** — heatmap and aggregate stats visible to anyone.  
 **Authenticated view** — connect Fitbit, sync data, click days for details.
